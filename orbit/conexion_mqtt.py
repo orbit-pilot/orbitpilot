@@ -26,6 +26,7 @@ El estado es POR PROCESO (en orbit/manager lo comparten telemetria y mando; en s
 events_mqtt). Importable sin openpilot: los imports de openpilot.* y de paho van dentro de
 las funciones, asi el backend carga este fichero por ruta en su test cruzado.
 """
+import functools
 import hashlib
 import json
 import os
@@ -244,8 +245,17 @@ def jwt_credencial(dongle_id: str, alg: str, privada: str, ahora_s: int) -> str:
   return tok.decode() if isinstance(tok, bytes) else tok
 
 
+@functools.cache
+def opener_tls() -> urllib.request.OpenerDirector:
+  """UNO por proceso, para todo HTTPS de ORBIT. urlopen(context=...) construye un
+  OpenerDirector nuevo en cada llamada, y opener<->handlers es un ciclo con el SSLContext
+  (las CAs de certifi) dentro: ~600 KiB por llamada que en un proceso con gc.disable()
+  (ui, selfdrived) nadie recoge."""
+  return urllib.request.build_opener(urllib.request.HTTPSHandler(context=contexto_tls()))
+
+
 def _abrir_url(req, timeout):
-  return urllib.request.urlopen(req, timeout=timeout, context=contexto_tls())
+  return opener_tls().open(req, timeout=timeout)
 
 
 def _motivo_http(e: urllib.error.HTTPError) -> str:

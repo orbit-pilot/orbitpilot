@@ -1,4 +1,7 @@
 """Sondas del servidor ORBIT: Funnel (https + TCP a host:puerto) vs IP legacy."""
+from types import SimpleNamespace
+
+from openpilot.orbit import conexion_mqtt
 from openpilot.selfdrive.ui.widgets import orbit_server as os_
 
 
@@ -25,6 +28,8 @@ def _espiar(monkeypatch, cfg):
     return True
 
   monkeypatch.setattr(os_.urllib.request, "urlopen", urlopen)
+  # El Funnel va por un opener propio (con el contexto TLS de certifi): cuenta como context=True
+  monkeypatch.setattr(conexion_mqtt, "opener_tls", lambda: SimpleNamespace(open=lambda url, timeout=None: urlopen(url, timeout, True)))
   monkeypatch.setattr(os_, "probe_server", tcp)
   return llamadas
 
@@ -78,3 +83,21 @@ def test_probar_servidor_usa_siempre_la_ip_dada(monkeypatch):
   assert os_.probar_servidor("9.9.9.9", 1883) == (True, True)
   assert ll["urls"] == [("http://9.9.9.9:8010/api/health", False)]
   assert ll["tcp"] == [("9.9.9.9", 1883)]
+
+
+def test_sondear_funnel_no_deja_ciclos_con_gc_apagado(monkeypatch):
+  """El proceso ui corre con gc.disable() (config_realtime_process) y ServerMonitor sondea cada
+  5 s: un urlopen(context=...) por sondeo dejaba un OpenerDirector + SSLContext (CAs de certifi)
+  en un ciclo que nadie recoge, ~600 KiB por sondeo. Puerto cerrado local: no sale a la red."""
+  import gc
+  monkeypatch.setattr(os_, "read_funnel", lambda: ("127.0.0.1", 9))
+  os_.sondear_funnel(timeout=0.2)   # el opener cacheado se crea una vez
+  gc.collect()
+  gc.disable()
+  try:
+    for _ in range(50):
+      os_.sondear_funnel(timeout=0.2)
+    basura = gc.collect()
+  finally:
+    gc.enable()
+  assert basura == 0, f"{basura} objetos en ciclos tras 50 sondeos"

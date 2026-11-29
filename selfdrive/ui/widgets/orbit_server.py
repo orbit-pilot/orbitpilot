@@ -90,8 +90,7 @@ def sondear_funnel(timeout: float = 3.0) -> tuple[bool, bool]:
   backend_ok = False
   try:
     from openpilot.orbit import conexion_mqtt
-    with urllib.request.urlopen(f"https://{host}/api/health", timeout=timeout,
-                                context=conexion_mqtt.contexto_tls()) as resp:
+    with conexion_mqtt.opener_tls().open(f"https://{host}/api/health", timeout=timeout) as resp:
       backend_ok = 200 <= resp.status < 300
   except Exception:
     pass

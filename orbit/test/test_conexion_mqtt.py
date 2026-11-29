@@ -469,3 +469,28 @@ def test_cliente_legacy_es_el_de_siempre(entorno):
   c = cm.crear_cliente(cm.destino(), DONGLE)
   assert c._transport == "tcp" and not c._ssl and c.on_pre_connect is None
   assert c._username is None
+
+
+def test_abrir_url_no_deja_ciclos_con_gc_apagado():
+  """_abrir_url corre tambien en selfdrived (events_mqtt, gc.disable()). urlopen(context=...)
+  construia un OpenerDirector por llamada: un ciclo con su SSLContext dentro, ~600 KiB que
+  nadie recogia. Puerto cerrado local: no sale a la red."""
+  import gc
+  import urllib.request
+
+  def una():
+    try:
+      cm._abrir_url(urllib.request.Request("https://127.0.0.1:9/x"), 0.2)
+    except OSError:
+      pass
+
+  una()   # el opener del proceso se crea una vez
+  gc.collect()
+  gc.disable()
+  try:
+    for _ in range(50):
+      una()
+    basura = gc.collect()
+  finally:
+    gc.enable()
+  assert basura == 0, f"{basura} objetos en ciclos tras 50 llamadas"
