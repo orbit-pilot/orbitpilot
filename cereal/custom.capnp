@@ -522,6 +522,7 @@ struct OrbitPantalla @0xc2243c65e0340384 {
   superficie @4 :Text;   # "espejo" | "grande"
   jpeg @5 :Data;
   tCapturaMs @6 :UInt64; # reloj monotonic de la captura, en ms
+  estado @7 :Text;       # "" normalmente; si no, motivo de error de la ui (p. ej. "superficie_no_disponible")
 }
 
 # ORBIT: pantalla remota. Control de sesion y toques ya validados, del hilo MQTT del manager
