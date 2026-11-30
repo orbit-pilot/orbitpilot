@@ -512,10 +512,22 @@ struct OrbitCommandState @0xcb9fd56c7057593a {
   }
 }
 
-struct CustomReserved11 @0xc2243c65e0340384 {
+# ORBIT: pantalla remota. Fotograma JPEG que el proceso ui entrega al hilo MQTT del manager.
+# Un jpeg vacio es un latido: la pantalla no ha cambiado. NUNCA se loguea (services.py).
+struct OrbitPantalla @0xc2243c65e0340384 {
+  sid @0 :Text;          # sesion publica a la que pertenece
+  seq @1 :UInt32;        # numero de fotograma dentro de la sesion
+  ancho @2 :UInt16;
+  alto @3 :UInt16;
+  superficie @4 :Text;   # "espejo" | "grande"
+  jpeg @5 :Data;
+  tCapturaMs @6 :UInt64; # reloj monotonic de la captura, en ms
 }
 
-struct CustomReserved12 @0x9ccdc8676701b412 {
+# ORBIT: pantalla remota. Control de sesion y toques ya validados, del hilo MQTT del manager
+# al proceso ui, como JSON compacto. El token de la sesion NUNCA viaja por aqui.
+struct OrbitPantallaCtl @0x9ccdc8676701b412 {
+  json @0 :Text;
 }
 
 struct CustomReserved13 @0xcd96dafb67a082d0 {
