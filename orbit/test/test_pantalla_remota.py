@@ -381,3 +381,25 @@ def test_scrin_va_a_la_sesion(c):
   c.on_message(None, None, _Mensaje(TOPIC_SCRIN.format(DONGLE), _p(k="ack", n=0)))
   assert _avisos(c._s) == [("ack", SID, 0)]
   c.on_message(None, None, _Mensaje(TOPIC_SCRIN.format(DONGLE), b"\xff" * 10))   # basura: ni lanza
+
+
+def test_sender_no_se_bloquea_si_se_pierden_los_fotogramas_en_vuelo():
+  """Con la ventana llena y sin ack durante ACK_PERDIDO_S, lo que iba en vuelo se da por
+  perdido (p. ej. la app reconecto su MQTT): si no, el comma esperaria para siempre y la app
+  veria la ultima imagen congelada sin ningun error (el estado `activa` la mantiene viva)."""
+  ps, s, r, c, ctl, ui = _sender()
+  s.iniciar(SID, TK, "grande")
+  ps._paso()
+  for i in range(2):
+    ui.append(_frame(jpeg=b"J%d" % i))
+    ps._paso()
+  assert [cab["n"] for cab in _cabs(c, "f")] == [1, 2]
+  ui.append(_frame(jpeg=b"J2"))
+  r.t += pr.ACK_PERDIDO_S - 0.1
+  s.entrada(_p(k="vivo"))   # la app sigue viva, pero sus acks no llegan
+  ps._paso()
+  assert len(_cabs(c, "f")) == 2          # aun dentro del plazo: espera
+  r.t += 0.2
+  ps._paso()
+  f = c.pub[-1]
+  assert f[0]["k"] == "f" and f[0]["n"] == 3 and f[1] == b"J2"

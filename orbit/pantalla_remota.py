@@ -32,6 +32,7 @@ VIVO_UI_CADA_S = 2.0
 ACTIVA_CADA_S = 3.0
 UI_SIN_RESPUESTA_S = 10.0
 VENTANA_ACKS = 2             # se publica el fotograma n solo si n - ultimo_ack <= 2
+ACK_PERDIDO_S = 2.0          # ventana llena y sin ack: lo que iba en vuelo se da por perdido
 PERIODO_S = 0.05             # ~20 Hz
 LOG_DESCARTE_CADA_S = 10.0
 
@@ -409,6 +410,12 @@ class PantallaSender:
       self._pendiente = None
       return
 
+    if (self._pendiente is not None and (self._n + 1) - self._ultimo_ack > VENTANA_ACKS
+        and ahora - self._t_frame >= ACK_PERDIDO_S):
+      # QoS 0: si se pierden los fotogramas en vuelo (la app reconecto su MQTT, p. ej. al
+      # renovar la credencial) sus acks no llegaran nunca. Sin esto el comma esperaria para
+      # siempre y la app se quedaria con la ultima imagen congelada (`activa` la mantiene viva).
+      self._ultimo_ack = self._n
     if self._pendiente is not None and (self._n + 1) - self._ultimo_ack <= VENTANA_ACKS:
       ancho, alto, superficie, jpeg = self._pendiente
       n = self._n + 1
