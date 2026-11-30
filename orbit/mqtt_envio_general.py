@@ -16,6 +16,7 @@ from .mqtt_comandos import (CONN_SIN_BROKER_SECS, REVISAR_DESTINO_S, MQTTComando
                             desconectado_seguro, escribir_resultado_desvinculo, notificar_seguro, tipo_dispositivo)
 from . import conexion_mqtt
 from .camera_sender import CameraSender
+from .pantalla_remota import PantallaSender
 from .command_state import get_command_plane
 from . import telemetria_v1 as tel2
 from . import spool as spool_mod
@@ -196,6 +197,8 @@ class MQTTEnvioGeneral:
     self.init_comandos()
     self.init_camera_sender()
     self._link_camera_to_comandos()
+    self.pantalla_sender = None
+    self._start_pantalla_sender()
 
   def load_config(self):
     # Plantilla del arbol + lo persistido en /data por encima (ver orbit/config_broker.py):
@@ -404,6 +407,10 @@ class MQTTEnvioGeneral:
     cam = getattr(self, "camera_sender", None)
     if cam is not None:
       cam.mqtt_client = self.mqttc
+    ps = getattr(self, "pantalla_sender", None)
+    if ps is not None:
+      ps.mqtt_client = self.mqttc
+      ps.enlace_seguro = es_funnel(self._destino)
 
   def _set_will(self):
     """(Re)arma el Last Will de presencia.
@@ -475,6 +482,10 @@ class MQTTEnvioGeneral:
         except Exception:
           pass
         self.camera_sender = None
+      ps = getattr(self, "pantalla_sender", None)
+      if ps is not None:
+        ps.stop()
+        self.pantalla_sender = None
       return False
 
     cloudlog.warning(f"[Bemposta] DongleId valido ({nuevo}): habilitada la publicacion de telemetria y camara")
@@ -487,6 +498,8 @@ class MQTTEnvioGeneral:
         cam.dongle_id = self.DongleID
       except Exception:
         pass
+      if getattr(self, "pantalla_sender", None) is not None:
+        self.pantalla_sender.dongle_id = self.DongleID
     else:
       # Arranque diferido al hilo del loop: construir el CameraSender lee
       # ficheros de disco y levanta ZMQ, y _refresh_dongle tambien se llama
@@ -552,6 +565,20 @@ class MQTTEnvioGeneral:
     except Exception:
       cloudlog.exception("[Bemposta] arranque del CameraSender fallo; la telemetria sigue sin camara")
       self.camera_sender = None
+
+  def _start_pantalla_sender(self):
+    """Pantalla remota (orbit/pantalla_remota.py): mismas reglas que _start_camera_sender
+    (solo con dongle valido, nunca desde el hilo de red), con el cliente compartido."""
+    if getattr(self, "pantalla_sender", None) is not None or not self.dongle_valido:
+      return
+    try:
+      ps = PantallaSender(self.mqttc, self.DongleID)
+      ps.enlace_seguro = es_funnel(getattr(self, "_destino", None))
+      ps.start()
+      self.pantalla_sender = ps
+    except Exception:
+      cloudlog.exception("[Orbit] arranque del PantallaSender fallo; sigue sin pantalla remota")
+      self.pantalla_sender = None
 
   def _link_camera_to_comandos(self):
     """Conecta el CameraSender con MQTTComandos para permitir control remoto desde la app."""
@@ -946,6 +973,8 @@ class MQTTEnvioGeneral:
       self.comandos_mqtt.stop()
     if hasattr(self, 'camera_sender') and self.camera_sender is not None:
       self.camera_sender.stop()
+    if getattr(self, 'pantalla_sender', None) is not None:
+      self.pantalla_sender.stop()
     # Volcar a disco lo que quede en RAM del spool: son muestras que no salieron y el
     # manager recrea esta instancia sin avisar. Se hace flush() y NO cerrar(): el spool es
     # un singleton de PROCESO (spool.get_spool()) y la instancia siguiente lo reutiliza;
@@ -1148,6 +1177,7 @@ class MQTTEnvioGeneral:
       if self._camera_pendiente:
         self._start_camera_sender()
         self._link_camera_to_comandos()
+        self._start_pantalla_sender()
 
       # Enrolamiento ORBIT (QR): generar/rotar el codigo SIEMPRE (aunque no haya
       # broker) para que la UI pueda pintar el QR sin conexion; el publish va

@@ -108,11 +108,16 @@ class ServerMonitor:
     self._ip = ""
     self._lock = threading.Lock()
     self._stop = threading.Event()
+    self._activo = threading.Event()   # sin marcar = pausado (pantalla remota sin sesion)
+    self._activo.set()
     self._thread = threading.Thread(target=self._loop, name="orbit_server_monitor", daemon=True)
     self._thread.start()
 
   def _loop(self) -> None:
     while not self._stop.is_set():
+      self._activo.wait()
+      if self._stop.is_set():
+        break
       ip = read_funnel()[0]
       if ip:
         broker_ok, backend_ok = sondear_funnel(timeout=2.0)
@@ -147,5 +152,17 @@ class ServerMonitor:
     with self._lock:
       return self._ip
 
+  def pausar(self) -> None:
+    """Deja de sondear hasta reanudar() (no termina el hilo)."""
+    self._activo.clear()
+
+  def reanudar(self) -> None:
+    self._activo.set()
+
+  @property
+  def pausado(self) -> bool:
+    return not self._activo.is_set()
+
   def stop(self) -> None:
     self._stop.set()
+    self._activo.set()   # despierta a un monitor pausado para que salga

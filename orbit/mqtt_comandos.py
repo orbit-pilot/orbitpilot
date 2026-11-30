@@ -37,6 +37,8 @@ from openpilot.orbit.command_router import CommandRouter
 from openpilot.orbit.command_spec import TOPIC_CAPS, TOPIC_CMD, Phase, ahora_epoch_ms, ahora_mono, get_spec
 from openpilot.orbit.command_state import get_command_plane
 from openpilot.orbit.mando_local import get_mando_local, remoto_apagado
+from openpilot.orbit.pantalla_contrato import TOPIC_SCRIN
+from openpilot.orbit.pantalla_remota import es_hex, sesion as sesion_pantalla
 
 # Politica del reintento del connect() inicial. La COMPARTEN los dos hilos de conexion
 # (mqtt_envio_general.py la importa de aqui) para que telemetria y mandos no puedan
@@ -264,6 +266,7 @@ class MQTTComandos:
       "steering_pulse": self._h_steering_pulse,
       "healthcheck": self._h_healthcheck,
       "bookmark": self._h_bookmark,
+      "screen": self._h_screen,
     }
 
   def _publicar_mqtt(self, topic, payload, qos=1, retain=False):
@@ -532,6 +535,23 @@ class MQTTComandos:
     preserva segmentos."""
     return None
 
+  def _h_screen(self, cmd):
+    """Pantalla remota (spec 2026-12-01, seccion 4.2). Cierra SIEMPRE al momento con
+    (phase, reason, detail): el verbo declara confirma_en_pantalla solo para eso."""
+    a = cmd.args
+    if not es_hex(a.get("sid"), 8, 16):
+      return (Phase.REJECTED, "RANGE", "sid invalido")
+    if a.get("action") == "stop":
+      sesion_pantalla().detener("parada", sid=a["sid"])
+      return (Phase.APPLIED, "OK", "")
+    if not es_hex(a.get("token"), 32, 32):
+      return (Phase.REJECTED, "RANGE", "token invalido")
+    # En legacy (1883 anonimo) cualquiera lee orbit/v2/cmd/<d>: el token no seria secreto.
+    if not es_funnel(getattr(self, "_destino", None)):
+      return (Phase.REJECTED, "INSECURE_LINK", "la pantalla remota necesita la conexion segura (Funnel)")
+    sup = sesion_pantalla().iniciar(a["sid"], a["token"], a.get("surface", "auto"), a.get("quality", "normal"))
+    return (Phase.APPLIED, "OK", f"surface={sup}")
+
   def volcar_registro(self):
     """Persiste OrbitRemoteLog (como mucho cada 60 s). Lo llama el loop de telemetria; la
     seguridad no depende de esto. Nunca lanza."""
@@ -791,6 +811,8 @@ class MQTTComandos:
         client.subscribe(cfg2.TOPIC_CFG_DESIRED.format(self.DongleID), qos=1)
         # Senal de prueba de rotonda: "0" retenido (llega al conectar) y "1" de ~500 ms.
         client.subscribe(cfg2.TOPIC_DEV_ROUNDABOUT.format(self.DongleID), qos=1)
+      # Entradas de la pantalla remota: las valida el token de la sesion, no el router.
+      client.subscribe(TOPIC_SCRIN.format(self.DongleID), qos=0)
       cloudlog.warning(f"[Bemposta] MQTTComandos CONECTADO (rc={rc}), suscrito a comandos v2+v1 y a cfg/desired para dongle={self.DongleID}")
 
       # Descriptor de capacidades: forzado en cada conexion porque el retenido vive en EL
@@ -956,6 +978,11 @@ class MQTTComandos:
     """
     try:
       topic = msg.topic
+      # Pantalla remota: lo primero y sin decodificar ni guardar nada (va a ~20 Hz y lleva
+      # el token). entrada() valida y nunca lanza.
+      if self.dongle_valido and topic == TOPIC_SCRIN.format(self.DongleID):
+        sesion_pantalla().entrada(msg.payload)
+        return
       payload = msg.payload.decode(errors="ignore").strip()
 
       # Guardar mensaje para modo debug (tambien los que se descartan abajo, para

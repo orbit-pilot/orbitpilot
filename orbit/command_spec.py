@@ -354,6 +354,30 @@ COMMANDS: MappingProxyType = MappingProxyType({spec.verb: spec for spec in (
     descripcion="Marca este momento del viaje en el servidor. Solo en marcha, uno cada 5 s. No avisa al conductor ni preserva segmentos.",
   ),
 
+  # Abre la pantalla remota (docs/superpowers/specs/2026-12-01-orbit-pantalla-remota-design.md).
+  # confirma_en_pantalla=True NO significa que alguien confirme en el comma: es el unico modo
+  # en que el router respeta el cierre (phase, reason, detail) que devuelve el handler, y
+  # handle_screen lo necesita para `detail="surface=..."` y para rechazar (RANGE,
+  # INSECURE_LINK). El handler cierra SIEMPRE al momento, asi que nunca queda pendiente.
+  CommandSpec(
+    verb="screen",
+    arma_actuador=False,
+    toca_plano=False,
+    confirma_en_pantalla=True,
+    mode_min=Mode.OBSERVER,
+    gates=Gate(0),
+    args_schema=_args(
+      action=ArgSpec(tipo=str, opciones=("start", "stop")),
+      surface=ArgSpec(tipo=str, requerido=False, opciones=("auto", "espejo", "grande"), por_defecto="auto"),
+      quality=ArgSpec(tipo=str, requerido=False, opciones=("ahorro", "normal", "alta"), por_defecto="normal"),
+      sid=ArgSpec(tipo=str),
+      token=ArgSpec(tipo=str, requerido=False, por_defecto=""),
+    ),
+    ttl_ms=10_000,
+    handler_name="handle_screen",
+    descripcion="Abre o cierra la pantalla remota: la interfaz del comma en la app. No mueve nada del coche.",
+  ),
+
   # ------------------------------------------------------------------ modo copiloto
   CommandSpec(
     verb="healthcheck",
@@ -821,7 +845,7 @@ PHASES = (Phase.NONE, Phase.RECEIVED, Phase.ACCEPTED, Phase.REJECTED, Phase.EXEC
 # gate_reason() y no se listan aqui uno a uno.
 REASONS = ("OK", "TYPE", "RANGE", "MODE", "DUPLICATE", "EXPIRED", "CLOCK",
            "UNSUPPORTED_PLATFORM", "UNSUPPORTED_VERB", "BUSY", "SUPERSEDED", "LINK", "INTERNAL",
-           "REMOTE_OFF", "OFFROAD")
+           "REMOTE_OFF", "OFFROAD", "INSECURE_LINK")
 
 
 def reason_valido(reason: str) -> bool:

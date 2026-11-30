@@ -229,6 +229,11 @@ El token **nunca** llega al proceso ui: lo valida el manager.
 - Toques: el broker solo deja publicar en `scrin` a los dueños del coche; el comma además exige el
   `token` de la sesión activa (32 hex, aleatorio, solo lo conocen el backend, el comma y la app que la
   abrió). El `sid` es público (va en cada fotograma); el `token`, nunca.
+- **Solo con conexión segura.** En el listener legacy (1883, anónimo) cualquiera puede leer
+  `orbit/v2/cmd/<d>`, así que ahí el token no sería secreto. El comma rechaza `screen start` con
+  motivo `INSECURE_LINK` si su enlace MQTT no es el autenticado (Funnel con credencial), y
+  `PantallaSender` no publica nada en legacy. El rol anónimo del broker no tiene ningún permiso sobre
+  `scr` ni `scrin`.
 - Una sesión cada vez por coche. Caduca a los 15 s sin entradas válidas. Duración máxima 2 h.
 - Lo que se puede tocar es exactamente lo que el comma deja tocar en su propia pantalla: la interfaz
   aplica sus propios bloqueos (p. ej. ajustes bloqueados en marcha).

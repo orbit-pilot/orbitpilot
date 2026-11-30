@@ -237,6 +237,11 @@ class GuiApplication(GuiApplicationExt):
 
     self._should_render = True
 
+    # [ORBIT] Pantalla remota: ganchos tras cada iteracion del bucle (fuera de cualquier frame)
+    # y textura principal creada en caliente para el espejo (solo se libera si la creo el espejo).
+    self._post_frame_hooks: list[Callable[[], None]] = []
+    self._textura_captura_propia = False
+
     # Debug variables
     self._mouse_history: deque[MousePosWithTime] = deque(maxlen=MOUSE_THREAD_RATE)
     self._show_touches = SHOW_TOUCHES
@@ -457,6 +462,34 @@ class GuiApplication(GuiApplicationExt):
   def set_should_render(self, should_render: bool):
     self._should_render = should_render
 
+  def add_post_frame_hook(self, fn: Callable[[], None]):
+    """[ORBIT] `fn` se llama al final de cada iteracion de render(), sin ningun frame abierto
+    (tambien con la pantalla apagada). Si lanza, se registra y el bucle sigue."""
+    if fn not in self._post_frame_hooks:
+      self._post_frame_hooks.append(fn)
+
+  def _run_post_frame_hooks(self):
+    for fn in self._post_frame_hooks:
+      try:
+        fn()
+      except Exception:
+        cloudlog.exception("post frame hook failed")
+
+  def activar_textura_captura(self) -> rl.RenderTexture:
+    """[ORBIT] Asegura que el frame fisico se dibuja en `_render_texture` (para el espejo)."""
+    if self._render_texture is None:
+      self._render_texture = rl.load_render_texture(self._scaled_width, self._scaled_height)
+      rl.set_texture_filter(self._render_texture.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+      self._textura_captura_propia = True
+    return self._render_texture
+
+  def desactivar_textura_captura(self):
+    """[ORBIT] Libera la textura principal solo si la creo activar_textura_captura."""
+    if self._textura_captura_propia and self._render_texture is not None:
+      rl.unload_render_texture(self._render_texture)
+      self._render_texture = None
+    self._textura_captura_propia = False
+
   def texture(self, asset_path: str, width: int | None = None, height: int | None = None,
               alpha_premultiply=False, keep_aspect_ratio=True, flip_x: bool = False) -> rl.Texture:
     if width is not None:
@@ -617,6 +650,7 @@ class GuiApplication(GuiApplicationExt):
             rl.poll_input_events()
           time.sleep(1 / self._target_fps)
           yield False, 0.0, 0.0
+          self._run_post_frame_hooks()
           continue
 
         if self._render_texture:
@@ -680,6 +714,8 @@ class GuiApplication(GuiApplicationExt):
           data = bytes(rl.ffi.buffer(image.data, data_size))
           self._ffmpeg_queue.put(data)  # Async write via background thread
           rl.unload_image(image)
+
+        self._run_post_frame_hooks()
 
         self._monitor_fps()
         self._frame += 1
