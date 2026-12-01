@@ -188,9 +188,12 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
     x, y = self._content_rect.x, self._content_rect.y
     w, h = self._content_rect.width, self._content_rect.height
     cx, cy = intrinsic[0, 2], intrinsic[1, 2]
+    margin = 5
+
+    # El 1.1 es para la camara del 3X (1928x1208); la del comma 4 (os04c10, 1344x760) no cubre la vista grande
+    zoom = max(zoom, (w / 2 + margin) / cx, (h / 2 + margin) / cy)
 
     # Calculate max allowed offsets with margins
-    margin = 5
     max_x_offset = cx * zoom - w / 2 - margin
     max_y_offset = cy * zoom - h / 2 - margin
 
