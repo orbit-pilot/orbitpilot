@@ -133,7 +133,6 @@ class SelfdriveD(CruiseHelper):
     self.cruise_mismatch_counter = 0
     self.last_steering_pressed_frame = 0
     self.distance_traveled = 0
-    self._orbit_prev_hardbrake = False   # flanco para el aviso predictivo ORBIT
     self.last_functional_fan_frame = 0
     self.events_prev = []
     self.logged_comm_issue = None
@@ -173,20 +172,6 @@ class SelfdriveD(CruiseHelper):
 
     self.events_sp = EventsSP()
     self.events_sp_prev = []
-
-    # [Orbit] espejo MQTT de alertas (orbit/events_mqtt.py). El dedup vive en
-    # events_mqtt.mirror_alerts: solo publica cuando CAMBIA el conjunto de alert_types
-    # activos. Se importa aqui, una vez, y se abre el cliente por adelantado: la
-    # conexion es asincrona y sin esto la primera alerta del viaje se perdia siempre.
-    self._orbit_alert_types_prev: frozenset = frozenset()
-    self._orbit_mirror_avisado = False
-    try:
-      from openpilot.orbit import events_mqtt as _orbit_events
-      self._orbit_events = _orbit_events
-      self._orbit_events.warmup()
-    except Exception:
-      cloudlog.exception("[Orbit] no se pudo preparar el espejo MQTT de alertas")
-      self._orbit_events = None
 
     self.mads = ModularAssistiveDrivingSystem(self)
     self.icbm = IntelligentCruiseButtonManagement(self.CP, self.CP_SP)
@@ -480,25 +465,6 @@ class SelfdriveD(CruiseHelper):
     if (planner_fcw or model_fcw) and not self.CP.notCar:
       self.events.add(EventName.fcw)
 
-    # [Orbit] aviso predictivo de frenada por MQTT: flanco de subida de la
-    # prediccion del modelo. Solo un heads-up/evento de investigacion; NO actua
-    # sobre los frenos. events_mqtt aplica su propio cooldown (12s) por alert_type.
-    hard_brake = bool(self.sm['modelV2'].meta.hardBrakePredicted)
-    if hard_brake and not self._orbit_prev_hardbrake:
-      try:
-        from openpilot.orbit import events_mqtt
-        lead = self.sm['radarState'].leadOne
-        ctx = f"lead a {lead.dRel:.0f} m" if lead.status else "sin vehiculo delantero"
-        events_mqtt.send_event_full(
-          title="HARD BRAKE PREDICTED",
-          message=f"El modelo anticipa una frenada fuerte ({ctx}).",
-          priority=3, event_name="hardBrakePredicted", event_type="warning",
-          alert_type="orbit/hardBrakePredicted",
-        )
-      except Exception:
-        pass
-    self._orbit_prev_hardbrake = hard_brake
-
     # GPS checks
     gps_ok = self.sm.recv_frame[self.gps_location_service] > 0 and (self.sm.frame - self.sm.recv_frame[self.gps_location_service]) * DT_CTRL < 2.0
     if not gps_ok and self.sm['livePose'].inputsOK and (self.distance_traveled > 1500):
@@ -591,19 +557,6 @@ class SelfdriveD(CruiseHelper):
     alerts_sp = self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
 
     self.AM.add_many(self.sm.frame, alerts + alerts_sp)
-
-    # [Orbit] espejo de alertas por MQTT (la creación de alertas vive en selfdrived, no en controlsd;
-    # events_mqtt aplica su propio cooldown por evento y usa un cliente MQTT persistente no bloqueante).
-    # Un fallo aqui se registra UNA vez y no se traga: la version anterior hacia
-    # frozenset(...).discard(""), que lanza AttributeError, y el `except: pass` lo escondio
-    # durante un mes con el espejo entero muerto (ninguna alerta llegaba a la app).
-    if self._orbit_events is not None:
-      try:
-        self._orbit_alert_types_prev = self._orbit_events.mirror_alerts(alerts + alerts_sp, self._orbit_alert_types_prev)
-      except Exception:
-        if not self._orbit_mirror_avisado:
-          self._orbit_mirror_avisado = True
-          cloudlog.exception("[Orbit] el espejo MQTT de alertas fallo (no se reintenta avisar)")
 
     self.AM.process_alerts(self.sm.frame, clear_event_types)
 

@@ -25,7 +25,7 @@ import urllib.error
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 from openpilot.orbit import config_broker as cb
 from openpilot.orbit import conexion_mqtt as cm
@@ -346,6 +346,61 @@ def test_jwt_claims_exactos_y_verificable():
   assert claims == {"identity": DONGLE, "orbit": "mqtt", "iat": 1_700_000_000, "exp": 1_700_000_600}
 
 
+def _par_rsa():
+  k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+  priv = k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                         serialization.NoEncryption()).decode()
+  pub = k.public_key().public_bytes(serialization.Encoding.PEM,
+                                    serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+  return priv, pub
+
+
+@pytest.fixture
+def cargas(monkeypatch):
+  """Cuenta las cargas reales del PEM; la cache del helper empieza y acaba vacia."""
+  real = serialization.load_pem_private_key
+  llamadas = []
+
+  def contada(*a, **k):
+    llamadas.append(k)
+    return real(*a, **k)
+
+  monkeypatch.setattr(serialization, "load_pem_private_key", contada)
+  cm._clave_privada.cache_clear()
+  yield llamadas
+  cm._clave_privada.cache_clear()
+
+
+@pytest.mark.parametrize("alg, par", [("RS256", _par_rsa), ("ES256", _par_ec)])
+def test_jwt_la_clave_se_carga_una_vez(cargas, alg, par):
+  # Cargar (y validar) la clave RSA en cada firma cogia el GIL ~100 ms en el comma.
+  priv, pub = par()
+  toks = [cm.jwt_credencial(DONGLE, alg, priv, 1_700_000_000 + i) for i in range(2)]
+  assert len(cargas) == 1
+  assert cargas[0].get("unsafe_skip_rsa_key_validation") is True
+  for i, tok in enumerate(toks):
+    claims = jwt.decode(tok, pub, algorithms=[alg], options={"verify_exp": False})
+    assert claims == {"identity": DONGLE, "orbit": "mqtt", "iat": 1_700_000_000 + i, "exp": 1_700_000_600 + i}
+
+
+def test_jwt_cryptography_sin_el_argumento_de_validacion(cargas, monkeypatch):
+  real = serialization.load_pem_private_key   # ya contada por el fixture
+  intentos = []
+
+  def antigua(data, password, **k):
+    intentos.append(k)
+    if k:
+      raise TypeError("load_pem_private_key() got an unexpected keyword argument")
+    return real(data, password)
+
+  monkeypatch.setattr(serialization, "load_pem_private_key", antigua)
+  priv, pub = _par_rsa()
+  tok = cm.jwt_credencial(DONGLE, "RS256", priv, 1_700_000_000)
+  assert intentos == [{"unsafe_skip_rsa_key_validation": True}, {}]
+  claims = jwt.decode(tok, pub, algorithms=["RS256"], options={"verify_exp": False})
+  assert claims == {"identity": DONGLE, "orbit": "mqtt", "iat": 1_700_000_000, "exp": 1_700_000_600}
+
+
 def test_pedir_credencial_url_cabecera_y_cuerpo():
   abrir = Abrir(_ok("secreto"))
   u, p = cm.pedir_credencial("https://h", DONGLE, "ES256", PRIV, PUB, False, abrir=abrir, ahora_s=1_700_000_000)
@@ -472,7 +527,7 @@ def test_cliente_legacy_es_el_de_siempre(entorno):
 
 
 def test_abrir_url_no_deja_ciclos_con_gc_apagado():
-  """_abrir_url corre tambien en selfdrived (events_mqtt, gc.disable()). urlopen(context=...)
+  """_abrir_url corre tambien en ui, con gc.disable(). urlopen(context=...)
   construia un OpenerDirector por llamada: un ciclo con su SSLContext dentro, ~600 KiB que
   nadie recogia. Puerto cerrado local: no sale a la red."""
   import gc

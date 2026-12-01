@@ -17,10 +17,7 @@ import json
 import os
 import types
 
-import pytest
-
 from openpilot.common.basedir import BASEDIR
-from openpilot.orbit import events_mqtt
 from openpilot.orbit import telemetria_grupos as g
 from openpilot.orbit import telemetria_v1 as tel
 from openpilot.orbit.test.test_config_y_privacidad_loop import MotorFalso, ParamsFalsos, _envio
@@ -194,13 +191,3 @@ def test_una_excepcion_en_el_camino_v1_no_deja_mudo_el_v2(tmp_path):
   e._ciclo_v2 = lambda ahora: llamadas.append(ahora)
   e._loop_once()
   assert len(llamadas) == 1, "el v2 no corrio porque el v1 lanzo"
-
-
-# ------------------------------------------------------------------ eventos v1
-
-def test_eventos_v1_apagados_se_dan_por_atendidos_sin_tocar_el_broker(monkeypatch):
-  monkeypatch.setattr(events_mqtt, "Params", lambda: ParamsFalsos({"tel2_event_toggle": False}))
-  monkeypatch.setattr(events_mqtt, "_ensure_mqtt_client",
-                      lambda: pytest.fail("no debe abrir el cliente con el grupo Eventos apagado"))
-  # True, no False: mirror_alerts reintentaria un False en cada ciclo de selfdrived.
-  assert events_mqtt.send_event_full("t", "m", 3, dongle_id="d", event_name="x", event_type="warning") is True

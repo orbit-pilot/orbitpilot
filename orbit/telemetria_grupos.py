@@ -20,7 +20,7 @@ QUE NO ES UN GRUPO: presencia, enrolamiento, capacidades, configuracion y la cam
 el dispositivo desaparece de la app y sin enrolamiento no se puede reclamar; la camara tiene su
 propio interruptor y su propio consentimiento.
 
-Modulo PURO (sin pyray, sin cereal): lo importan el emisor (mqtt_envio_general, events_mqtt) y las
+Modulo PURO (sin pyray, sin cereal): lo importan el emisor (mqtt_envio_general) y las
 dos pantallas del comma, y se prueba sin build.
 """
 from dataclasses import dataclass

@@ -2,7 +2,7 @@
 
 Lo que fijan estos tests (paho falso, conexion_mqtt real con config en tmp):
 
-    Factoria ............. en funnel, telemetria, mando y events_mqtt crean el cliente con
+    Factoria ............. en funnel, telemetria y mando crean el cliente con
                            conexion_mqtt.crear_cliente y conectan a servidor.host:8443; sin
                            servidor.host, mqtt.Client() y el broker de siempre.
     Fallos ............... connect() que lanza, on_connect rc != 0 y on_connect_fail cuentan:
@@ -13,7 +13,6 @@ Lo que fijan estos tests (paho falso, conexion_mqtt real con config en tmp):
                            el viejo no recibe nada. Entre dos legacy no se conmuta.
     Sin ordenes .......... con funnel_ok() y enlace legacy, mando no se suscribe a
                            orbit/v2/cmd/<d> ni a telemetry_config/<d>/left.
-    events_mqtt .......... reinicia al cambiar el destino; la llamada RT no pide credencial.
 """
 import json
 import threading
@@ -25,7 +24,6 @@ import pytest
 from openpilot.orbit import camera_sender as cs
 from openpilot.orbit import config_broker as cb
 from openpilot.orbit import conexion_mqtt as cm
-from openpilot.orbit import events_mqtt as ev
 from openpilot.orbit import mqtt_comandos as mc
 from openpilot.orbit import mqtt_envio_general as meg
 from openpilot.orbit.command_spec import TOPIC_CAPS
@@ -449,71 +447,3 @@ def test_on_disconnect_sin_connack_acaba_en_legacy(entorno, fabrica):
     assert cm.destino(t[0]).enlace == "legacy"
   finally:
     cm._reloj_mono = orig
-
-
-# ---------------------------------------------------------------------------- events_mqtt
-
-@pytest.fixture
-def eventos(entorno, monkeypatch):
-  monkeypatch.setattr(ev, "_mqtt_client", None)
-  monkeypatch.setattr(ev, "_mqtt_destino", None)
-  monkeypatch.setattr(ev, "_mqtt_connected", False)
-  monkeypatch.setattr(ev, "_broker_cfg_cache_ts", float("-inf"))
-  monkeypatch.setattr(ev, "_destino_cache_ts", float("-inf"))
-  monkeypatch.setattr(ev, "_dongle_id_cache", DONGLE)
-  return entorno
-
-
-def _expirar_caches(monkeypatch):
-  monkeypatch.setattr(ev, "_broker_cfg_cache_ts", float("-inf"))
-  monkeypatch.setattr(ev, "_destino_cache_ts", float("-inf"))
-
-
-def _esperar_cierres():
-  for h in threading.enumerate():
-    if h.name == "orbit-events-cierre":
-      h.join(timeout=5)
-
-
-def test_events_el_cierre_del_viejo_no_bloquea_el_hilo_rt(eventos, monkeypatch):
-  # loop_stop() hace join sin timeout del hilo de paho, que puede estar en el HTTPS de la
-  # credencial: el hilo de 100 Hz de selfdrived no puede esperarlo.
-  funnel = ev._ensure_mqtt_client()
-  suelta = threading.Event()
-  funnel.loop_stop = lambda: suelta.wait(10)
-  eventos(host="")
-  _expirar_caches(monkeypatch)
-  try:
-    legacy = ev._ensure_mqtt_client()
-    assert legacy is not funnel and not suelta.is_set()
-    assert funnel.on_disconnect is None and funnel.on_connect is None, "el viejo ya no toca el estado"
-  finally:
-    suelta.set()
-    _esperar_cierres()
-  assert funnel.desconectado
-
-
-def test_events_funnel_por_la_factoria_sin_red_en_la_llamada(eventos):
-  cli = ev._ensure_mqtt_client()
-  assert cli.tls is not None and cli.on_pre_connect is not None
-  assert cli.on_connect_fail is not None
-  assert cli.connects == [(HOST, 8443)]   # connect_async: la credencial la pide el hilo de red
-
-
-def test_events_reinicia_al_cambiar_el_destino(eventos, monkeypatch):
-  funnel = ev._ensure_mqtt_client()
-  assert ev._ensure_mqtt_client() is funnel
-  eventos(host="")
-  _expirar_caches(monkeypatch)
-  legacy = ev._ensure_mqtt_client()
-  _esperar_cierres()
-  assert legacy is not funnel and funnel.parado and funnel.desconectado
-  assert legacy.connects == [(BROKER, 1883)] and legacy.tls is None
-
-
-def test_events_tres_fallos_llevan_a_legacy(eventos):
-  cli = ev._ensure_mqtt_client()
-  cli.on_connect_fail(cli, None)
-  cli.on_connect(cli, None, None, 5)
-  cli.on_connect_fail(cli, None)
-  assert cm.destino().enlace == "legacy"

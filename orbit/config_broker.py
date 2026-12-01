@@ -37,7 +37,7 @@ En el PC / simulador no hay /data escribible: se lee y se escribe la plantilla, 
 siempre, y este modulo no cambia nada.
 
 Todas las funciones son baratas (un stat, un JSON de cinco claves) pero TOCAN DISCO: quien
-las llame desde un hilo caliente debe cachear (events_mqtt lo hace con TTL de 5 s).
+las llame desde un hilo caliente debe cachear.
 """
 import json
 import os

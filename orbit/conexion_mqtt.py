@@ -22,9 +22,9 @@ La credencial se pide como mucho una vez cada ESPERA_CREDENCIAL_S por proceso (o
 Retry-After, si es mas): los clientes reconectan cada <= 30 s y sin esto el propio coche
 mantenia saturado el limitador del backend.
 
-El estado es POR PROCESO (en orbit/manager lo comparten telemetria y mando; en selfdrived,
-events_mqtt). Importable sin openpilot: los imports de openpilot.* y de paho van dentro de
-las funciones, asi el backend carga este fichero por ruta en su test cruzado.
+El estado es POR PROCESO (en orbit/manager lo comparten telemetria y mando; en ui, la pantalla
+del servidor). selfdrived no lo importa. Importable sin openpilot: los imports de openpilot.*
+y de paho van dentro de las funciones, asi el backend carga este fichero por ruta en su test cruzado.
 """
 import functools
 import hashlib
@@ -238,10 +238,22 @@ def contexto_tls() -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
+@functools.lru_cache(maxsize=4)
+def _clave_privada(pem: str):
+  # La clave es la del propio comma, leida de su disco: se salta la validacion RSA, que es lo
+  # caro (~100 ms en el comma, con el GIL cogido), y se carga una vez por proceso. Si no,
+  # cada firma deja parados por el GIL los demas hilos: selfdrived, ui y manager no pueden.
+  from cryptography.hazmat.primitives.serialization import load_pem_private_key
+  try:
+    return load_pem_private_key(pem.encode(), password=None, unsafe_skip_rsa_key_validation=True)
+  except TypeError:   # cryptography antigua, sin ese argumento
+    return load_pem_private_key(pem.encode(), password=None)
+
+
 def jwt_credencial(dongle_id: str, alg: str, privada: str, ahora_s: int) -> str:
   import jwt
   tok = jwt.encode({"identity": dongle_id, "orbit": "mqtt", "iat": ahora_s, "exp": ahora_s + TTL_JWT_S},
-                   privada, algorithm=alg)
+                   _clave_privada(privada), algorithm=alg)
   return tok.decode() if isinstance(tok, bytes) else tok
 
 
@@ -250,7 +262,7 @@ def opener_tls() -> urllib.request.OpenerDirector:
   """UNO por proceso, para todo HTTPS de ORBIT. urlopen(context=...) construye un
   OpenerDirector nuevo en cada llamada, y opener<->handlers es un ciclo con el SSLContext
   (las CAs de certifi) dentro: ~600 KiB por llamada que en un proceso con gc.disable()
-  (ui, selfdrived) nadie recoge."""
+  (ui) nadie recoge."""
   return urllib.request.build_opener(urllib.request.HTTPSHandler(context=contexto_tls()))
 
 
