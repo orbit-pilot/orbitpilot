@@ -125,6 +125,12 @@ class AdvancedSettingsLayout(Widget):
                              "durante un cambio de carril."),
     )
 
+    # La Jetson (envio y red: de que maquina sale el par del modo Comma + Jetson) es autoridad
+    # sobre el volante: solo toque fisico, tambien en los teclados que abren (heredan la marca).
+    for item in (self._jetson_enabled_toggle, self._ip_button, self._comma_ip_button, self._img_port_button,
+                 self._torque_port_button, self._quality_button):
+      item._solo_toque_fisico = True
+
     items = [
       SectionHeaderSP(tr("Pantalla"), seccion='desarrollo'),
       self._show_blindspot_toggle,

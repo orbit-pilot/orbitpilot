@@ -27,11 +27,15 @@ from openpilot.orbit.pantalla_contrato import (ALTO_GRANDE, ANCHO_GRANDE, CALIDA
 from openpilot.selfdrive.ui import orbit_theme as t
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.hardware import HARDWARE, PC
-from openpilot.system.ui.lib.application import FontWeight, MouseEvent, MousePos, gui_app
+from openpilot.system.ui.lib.application import FontWeight, MouseEventRemoto, MousePos, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 SIN_VIVO_S = 10.0          # sin `vivo` del manager: deja de capturar sola
 LATIDO_S = 2.0             # sin cambios en pantalla: OrbitPantalla con jpeg vacio
+COMPLETO_S = 6.0           # sin cambios en pantalla: fotograma completo igualmente (QoS 0 pierde)
+MAX_JPEG = 1_000_000       # msgq aborta con mensajes > 1/3 de la cola (BIG = 10 MB): margen de sobra
+BAJADA_CALIDAD = 25        # si el JPEG no cabe, se recodifica una vez con esta calidad menos
+LOG_GRANDE_S = 10.0
 DESPIERTO_S = 1.0          # cada cuanto se aplaza el apagado de pantalla
 NO_DISPONIBLE = "superficie_no_disponible"
 
@@ -104,7 +108,9 @@ class PantallaRemota:
     self._ultimo_vivo = 0.0
     self._ultima_captura = 0.0
     self._ultimo_envio = 0.0
+    self._ultimo_completo = 0.0
     self._ultimo_despierto = 0.0
+    self._log_grande = -LOG_GRANDE_S
 
     self.superficie = None   # SuperficieGrande, perezosa y para siempre
     self.deshabilitadas: set[str] = set()
@@ -155,18 +161,21 @@ class PantallaRemota:
     self.ms_captura[0] += (time.monotonic() - ahora) * 1000
     self.ms_captura[1] += 1
 
-    if crc != self._crc:
-      item = (self.sid, self._seq + 1, w, h, self.sup, datos, self._jpeg_q, int(ahora * 1000), "")
+    solo_ver = ui_state.started
+    if crc != self._crc or ahora - self._ultimo_completo >= COMPLETO_S:
+      # Tambien sin cambios cada COMPLETO_S: si los ultimos fotogramas se perdieron (QoS 0)
+      # la app no se queda con una imagen desfasada.
+      item = (self.sid, self._seq + 1, w, h, self.sup, datos, self._jpeg_q, int(ahora * 1000), "", solo_ver)
       try:
         self._cola.put_nowait(item)
       except queue.Full:
         return   # el codificador va ocupado: se descarta y se reintenta en la proxima captura
       self._seq += 1
       self._crc = crc
-      self._ultimo_envio = ahora
+      self._ultimo_envio = self._ultimo_completo = ahora
     elif ahora - self._ultimo_envio >= LATIDO_S:
       try:
-        self._cola.put_nowait((self.sid, self._seq, w, h, self.sup, b"", 0, int(ahora * 1000), ""))
+        self._cola.put_nowait((self.sid, self._seq, w, h, self.sup, b"", 0, int(ahora * 1000), "", solo_ver))
         self._ultimo_envio = ahora
       except queue.Full:
         pass
@@ -202,7 +211,7 @@ class PantallaRemota:
     self._crc = None
     self._ultimo_vivo = ahora
     self._ultimo_despierto = 0.0
-    self._ultimo_envio = ahora
+    self._ultimo_envio = self._ultimo_completo = ahora
     escala, self._jpeg_q, _ = CALIDADES[q]
     self._periodo = 1.0 / fps_max(q, sup, self._tipo)
 
@@ -259,14 +268,18 @@ class PantallaRemota:
     self._parar()
 
   def _estado(self, sid: str, sup: str, estado: str) -> None:
+    # Hilo de render (SCHED_FIFO en el comma): nunca esperar. Si se pierde el aviso, el
+    # manager caduca la sesion por su cuenta.
     try:
-      self._cola.put((sid, self._seq, 0, 0, sup, None, 0, int(time.monotonic() * 1000), estado), timeout=1.0)
+      self._cola.put_nowait((sid, self._seq, 0, 0, sup, None, 0, int(time.monotonic() * 1000), estado, ui_state.started))
     except queue.Full:
       cloudlog.error(f"orbit pantalla: no se pudo publicar el estado {estado}")
 
   # ------------------------------------------------------------------ toques
   def _toques(self, lote: list) -> None:
-    if not lote:
+    # En marcha la pantalla remota es SOLO VER: ningun toque del movil llega a la interfaz
+    # (diseno 6). Los fotogramas salen marcados soloVer.
+    if not lote or ui_state.started:
       return
     if self.sup == GRANDE:
       ancho, alto = ANCHO_GRANDE, ALTO_GRANDE
@@ -278,12 +291,13 @@ class PantallaRemota:
     for fase, x, y, t_rel in lote:
       ts = ahora - (t_ultimo - float(t_rel)) / 1000.0
       pos = MousePos(float(x) * ancho, float(y) * alto)
+      # MouseEventRemoto: los widgets solo-fisico (lo que concede autoridad) no lo ven.
       if fase == "d":
-        eventos.append(MouseEvent(pos, 0, True, False, True, ts))
+        eventos.append(MouseEventRemoto(pos, 0, True, False, True, ts))
       elif fase == "m":
-        eventos.append(MouseEvent(pos, 0, False, False, True, ts))
+        eventos.append(MouseEventRemoto(pos, 0, False, False, True, ts))
       elif fase == "u":
-        eventos.append(MouseEvent(pos, 0, False, True, False, ts))
+        eventos.append(MouseEventRemoto(pos, 0, False, True, False, ts))
 
     if self.sup == GRANDE:
       if self.superficie is not None:
@@ -327,18 +341,16 @@ class PantallaRemota:
   def _bucle_codificador(self) -> None:
     hilo_fuera_de_tiempo_real()
     while True:
-      sid, seq, w, h, sup, datos, calidad, t_ms, estado = self._cola.get()
+      sid, seq, w, h, sup, datos, calidad, t_ms, estado, solo_ver = self._cola.get()
       try:
         jpeg = b""
         if datos:
           t0 = time.monotonic()
-          # Las render textures se leen de abajo arriba: orientacion -1 las endereza gratis
-          im = Image.frombuffer("RGBX", (w, h), datos, "raw", "RGBX", 0, -1)
-          buf = io.BytesIO()
-          im.save(buf, "JPEG", quality=calidad)
-          jpeg = buf.getvalue()
+          jpeg = self._codificar(datos, w, h, calidad)
           self.ms_codificacion[0] += (time.monotonic() - t0) * 1000
           self.ms_codificacion[1] += 1
+          if jpeg is None:
+            continue
         msg = messaging.new_message('orbitPantalla')
         op = msg.orbitPantalla
         op.sid = sid
@@ -349,9 +361,25 @@ class PantallaRemota:
         op.jpeg = jpeg
         op.tCapturaMs = t_ms
         op.estado = estado
+        op.soloVer = solo_ver
         self._pm.send('orbitPantalla', msg)
       except Exception:
         cloudlog.exception("orbit pantalla: fallo al codificar o publicar")
+
+  def _codificar(self, datos: bytes, w: int, h: int, calidad: int) -> bytes | None:
+    """JPEG del fotograma; None si ni recodificado cabe en MAX_JPEG (se descarta)."""
+    # Las render textures se leen de abajo arriba: orientacion -1 las endereza gratis
+    im = Image.frombuffer("RGBX", (w, h), datos, "raw", "RGBX", 0, -1)
+    for q in (calidad, max(5, calidad - BAJADA_CALIDAD)):
+      buf = io.BytesIO()
+      im.save(buf, "JPEG", quality=q)
+      if buf.tell() <= MAX_JPEG:
+        return buf.getvalue()
+    ahora = time.monotonic()
+    if ahora - self._log_grande >= LOG_GRANDE_S:
+      self._log_grande = ahora
+      cloudlog.warning(f"orbit pantalla: fotograma descartado, JPEG de {buf.tell()} B con calidad {q}")
+    return None
 
   # ------------------------------------------------------------------ indicador
   def dibujar_indicador(self) -> None:

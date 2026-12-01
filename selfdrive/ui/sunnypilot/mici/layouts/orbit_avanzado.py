@@ -53,6 +53,10 @@ class AvanzadoLayoutMici(NavScroller):
       boton.set_click_callback(lambda c=clave, e=es_entero, r=rango, p=paso: self._editar(c, e, r, p))
       self._campos[clave] = boton
     self._sync_campos()
+    # La Jetson (envio y red) es autoridad sobre el volante: solo toque fisico, tambien en el
+    # teclado que abren (hereda la marca al empujarse).
+    for w in (self._jetson, *self._campos.values()):
+      w._solo_toque_fisico = True
 
     self._scroller.add_widgets([self._angulo, self._carril, self._jetson, self._estado, *self._campos.values()])
 

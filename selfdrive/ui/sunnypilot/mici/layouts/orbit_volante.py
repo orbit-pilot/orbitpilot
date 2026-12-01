@@ -57,6 +57,9 @@ class VolanteLayoutMici(NavScroller):
       modo = ajustes.INDEX_TO_MODE[indice]
       boton = Baldosa(nombre_modo(modo), "")
       boton.set_click_callback(lambda m=modo: self._pulsar(m))
+      # Subir de Comma es una autorizacion presencial: ni la baldosa ni las paginas que abre
+      # (heredan la marca al empujarse) aceptan toques remotos. Volver a Comma, si.
+      boton._solo_toque_fisico = modo != 0
       self._botones[modo] = boton
 
     self._scroller.add_widgets([self._estado, *self._botones.values()])

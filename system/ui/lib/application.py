@@ -138,6 +138,14 @@ class MouseEvent(NamedTuple):
   t: float
 
 
+class MouseEventRemoto(MouseEvent):
+  """[ORBIT] Toque que llega de la pantalla remota (el movil), no del tactil. Mismos campos.
+
+  Los widgets marcados `_solo_toque_fisico` (y todo lo que pintan dentro) no lo ven: lo que
+  concede autoridad sobre los actuadores exige un toque delante del coche."""
+  __slots__ = ()
+
+
 class MouseState:
   def __init__(self, scale: float = 1.0):
     self._scale = scale
@@ -241,6 +249,9 @@ class GuiApplication(GuiApplicationExt):
     # y textura principal creada en caliente para el espejo (solo se libera si la creo el espejo).
     self._post_frame_hooks: list[Callable[[], None]] = []
     self._textura_captura_propia = False
+    # [ORBIT] >0 mientras se pinta un widget `_solo_toque_fisico`: mouse_events oculta los
+    # MouseEventRemoto (ver Widget.render).
+    self._solo_fisico = 0
 
     # Debug variables
     self._mouse_history: deque[MousePosWithTime] = deque(maxlen=MOUSE_THREAD_RATE)
@@ -398,6 +409,9 @@ class GuiApplication(GuiApplicationExt):
       # TODO: change these to touch_valid
       prev_widget.set_enabled(False)
 
+    # [ORBIT] Lo que abre un widget solo-fisico (su dialogo de confirmar) tambien lo es.
+    if self._solo_fisico:
+      widget._solo_toque_fisico = True
     self._nav_stack.append(widget)
     widget.show_event()
     widget.set_enabled(True)
@@ -618,6 +632,9 @@ class GuiApplication(GuiApplicationExt):
 
   @property
   def mouse_events(self) -> list[MouseEvent]:
+    if self._solo_fisico:
+      # Solo dentro de un widget solo-fisico: una lista nueva sin ciclos, nada que recoger.
+      return [ev for ev in self._mouse_events if type(ev) is not MouseEventRemoto]
     return self._mouse_events
 
   @property

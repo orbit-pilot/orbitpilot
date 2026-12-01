@@ -31,6 +31,7 @@ REMOTO_OFF_CADA_S = 0.5      # el interruptor tiene que cortar en <= 1 s
 VIVO_UI_CADA_S = 2.0
 ACTIVA_CADA_S = 3.0
 UI_SIN_RESPUESTA_S = 10.0
+UI_REINICIADA_S = 4.0        # ui callada: pudo reiniciarse (sid None, ignora `vivo`): se le reenvia `inicio`
 VENTANA_ACKS = 2             # se publica el fotograma n solo si n - ultimo_ack <= 2
 ACK_PERDIDO_S = 2.0          # ventana llena y sin ack: lo que iba en vuelo se da por perdido
 PERIODO_S = 0.05             # ~20 Hz
@@ -275,7 +276,7 @@ def sesion() -> SesionPantalla:
 
 
 def _abrir_cereal():
-  """(enviar_ctl(texto), leer_ui() -> [(sid, ancho, alto, superficie, jpeg, estado)]).
+  """(enviar_ctl(texto), leer_ui() -> [(sid, ancho, alto, superficie, jpeg, estado, solo_ver)]).
 
   Se llama DENTRO del hilo del PantallaSender: los sockets son suyos y de nadie mas.
   """
@@ -291,7 +292,7 @@ def _abrir_cereal():
     fuera = []
     for ev in messaging.drain_sock(sock):
       p = ev.orbitPantalla
-      fuera.append((p.sid, p.ancho, p.alto, p.superficie, bytes(p.jpeg), p.estado))
+      fuera.append((p.sid, p.ancho, p.alto, p.superficie, bytes(p.jpeg), p.estado, p.soloVer))
     return fuera
 
   return enviar, leer
@@ -326,7 +327,8 @@ class PantallaSender:
     self._sid, self._sup, self._q = sid, sup, q
     self._n = 0             # ultimo publicado
     self._ultimo_ack = 0
-    self._pendiente = None  # (ancho, alto, superficie, jpeg) mas reciente sin publicar
+    self._pendiente = None  # (ancho, alto, superficie, jpeg, solo_ver) mas reciente sin publicar
+    self._sv = False        # la ui dice que esta en marcha: solo ver (ultimo mensaje de la ui)
     self._w = self._h = 0
     self._t_frame = -1e9
     self._t_activa = ahora
@@ -354,8 +356,11 @@ class PantallaSender:
       return False
 
   def _estado(self, sid, e, motivo="", sup=None) -> None:
-    self._mqtt({"k": "e", "sid": sid, "e": e, "motivo": motivo, "sup": self._sup if sup is None else sup,
-                "w": self._w, "h": self._h, "ts": ahora_epoch_ms()})
+    cab = {"k": "e", "sid": sid, "e": e, "motivo": motivo, "sup": self._sup if sup is None else sup,
+           "w": self._w, "h": self._h, "ts": ahora_epoch_ms()}
+    if e == "activa" and self._sv:
+      cab["sv"] = 1
+    self._mqtt(cab)
 
   # ------------------------------------------------------------------ bucle
 
@@ -389,15 +394,16 @@ class PantallaSender:
           self._ultimo_ack = max(self._ultimo_ack, n)
 
   def _ui(self, ahora) -> None:
-    for sid, ancho, alto, superficie, jpeg, estado in self._leer():
+    for sid, ancho, alto, superficie, jpeg, estado, solo_ver in self._leer():
       self._t_ui = ahora
       self._ui_avisado = False
       if not self._sid or sid != self._sid:
         continue
+      self._sv = bool(solo_ver)
       if estado:
         self._sesion.detener(estado, sid=sid, error=True)
       elif jpeg:
-        self._pendiente = (ancho, alto, superficie, jpeg)
+        self._pendiente = (ancho, alto, superficie, jpeg, self._sv)
 
   def _paso(self) -> None:
     if self._enviar is None:
@@ -406,6 +412,10 @@ class PantallaSender:
     ahora = self._reloj()
     self._ui(ahora)
     self._avisos()
+    if self._sid and self._sid != self._sesion.sid:
+      # Otro PantallaSender (reinicio del hilo del manager) se llevo el aviso de fin o de
+      # reemplazo: esta sesion ya no existe, no se sigue publicando.
+      self._reset("", "", CALIDAD_DEFECTO)
     if not self._sid:
       self._pendiente = None
       return
@@ -417,10 +427,12 @@ class PantallaSender:
       # siempre y la app se quedaria con la ultima imagen congelada (`activa` la mantiene viva).
       self._ultimo_ack = self._n
     if self._pendiente is not None and (self._n + 1) - self._ultimo_ack <= VENTANA_ACKS:
-      ancho, alto, superficie, jpeg = self._pendiente
+      ancho, alto, superficie, jpeg, solo_ver = self._pendiente
       n = self._n + 1
-      if self._mqtt({"k": "f", "sid": self._sid, "n": n, "w": ancho, "h": alto, "sup": superficie,
-                     "ts": ahora_epoch_ms()}, jpeg):
+      cab = {"k": "f", "sid": self._sid, "n": n, "w": ancho, "h": alto, "sup": superficie, "ts": ahora_epoch_ms()}
+      if solo_ver:
+        cab["sv"] = 1
+      if self._mqtt(cab, jpeg):
         self._n = n
         self._w, self._h = ancho, alto
         self._t_frame = ahora
@@ -431,7 +443,12 @@ class PantallaSender:
       self._estado(self._sid, "activa")
     if ahora - self._t_vivo >= VIVO_UI_CADA_S:
       self._t_vivo = ahora
-      self._ctl({"k": "vivo", "sid": self._sid})
+      if ahora - self._t_ui >= UI_REINICIADA_S:
+        # Una ui reiniciada no tiene sid e ignora `vivo`: solo vuelve con `inicio`
+        # (idempotente en la ui con el mismo sid).
+        self._ctl({"k": "inicio", "sid": self._sid, "sup": self._sup, "q": self._q})
+      else:
+        self._ctl({"k": "vivo", "sid": self._sid})
     if not self._ui_avisado and ahora - self._t_ui >= UI_SIN_RESPUESTA_S:
       self._ui_avisado = True
       self._estado(self._sid, "error", "ui_sin_respuesta")

@@ -261,8 +261,9 @@ class OrbitLayoutMici(NavScroller):
     if mando.bench_armed():  # sin cache: es una accion, no un pintado
       self._desarmar_banco()
       return
-    gui_app.push_widget(PaginaConfirmacion("modo taller", ajustes.texto_armar_banco(), "desliza para\narmar 5 min",
-                                           self._armar_banco))
+    pagina = PaginaConfirmacion("modo taller", ajustes.texto_armar_banco(), "desliza para\narmar 5 min", self._armar_banco)
+    pagina._solo_toque_fisico = True   # armar el banco: solo delante del coche (desarmar, tambien en remoto)
+    gui_app.push_widget(pagina)
 
   @a_salvo("armar el banco", avisar=True)
   def _armar_banco(self) -> None:

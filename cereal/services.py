@@ -99,7 +99,7 @@ _services: dict[str, tuple] = {
   # ORBIT: plano de estado del mando remoto (modo, gates, deadman).
   "orbitCommandState": (True, 10., 1),
   # ORBIT: pantalla remota (JPEG ui -> manager y control manager -> ui). NUNCA se loguean.
-  "orbitPantalla": (False, 12., None, QueueSize.MEDIUM),
+  "orbitPantalla": (False, 12., None, QueueSize.BIG),  # msgq aborta con mensajes > 1/3 de la cola
   "orbitPantallaCtl": (False, 20.),
   "liveLocationKalman": (True, 20.),
 

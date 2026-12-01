@@ -426,3 +426,129 @@ def test_prioridad_baja_y_restaura_en_el_comma(monkeypatch):
   monkeypatch.setattr(op, "ES_COMMA", False)
   falso.llamadas.clear()
   assert op.bajar_prioridad() is None and falso.llamadas == []
+
+
+# ---------------------------------------------------------------- sin ventana (en proceso)
+
+class _PmFalso:
+  def __init__(self):
+    self.enviados: list = []
+
+  def send(self, servicio, msg):
+    op = msg.orbitPantalla
+    self.enviados.append((op.seq, bytes(op.jpeg), op.estado, op.soloVer))
+
+
+def _pantalla_sin_ventana(monkeypatch):
+  from openpilot.selfdrive.ui import orbit_pantalla as op
+  pantalla = op.PantallaRemota()
+  pantalla._pm = _PmFalso()
+  return op, pantalla
+
+
+def _espera(cond, timeout=5.0):
+  import time
+  fin = time.monotonic() + timeout
+  while not cond() and time.monotonic() < fin:
+    time.sleep(0.01)
+  assert cond()
+
+
+def _gancho_con(pantalla, monkeypatch, datos=b"\x10" * 16):
+  import time
+  monkeypatch.setattr(pantalla, "_capturar", lambda: (datos, 2, 2))
+  pantalla._ultima_captura = 0.0
+  pantalla._ultimo_vivo = time.monotonic()
+  pantalla.gancho()
+
+
+def test_en_marcha_solo_ver(monkeypatch):
+  """En marcha ningun toque remoto llega a la interfaz (ni espejo ni grande) y los
+  fotogramas salen con soloVer. Parado, los toques entran como MouseEventRemoto."""
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  from openpilot.system.ui.lib.application import MouseEventRemoto, gui_app
+  op, pantalla = _pantalla_sin_ventana(monkeypatch)
+
+  class _Sup:
+    eventos: list = []
+
+    def inyectar(self, ev):
+      self.eventos.append(ev)
+
+  pantalla.superficie = _Sup()
+  pantalla.sid = "0123abcd"
+  lote = [["d", 0.5, 0.5, 0], ["m", 0.6, 0.5, 10], ["u", 0.6, 0.5, 20]]
+  raton = gui_app._mouse
+  raton._events.clear()
+
+  monkeypatch.setattr(ui_state, "started", True)
+  for sup in ("grande", "espejo"):
+    pantalla.sup = sup
+    pantalla._toques(lote)
+  assert pantalla.superficie.eventos == [] and len(raton._events) == 0
+  _gancho_con(pantalla, monkeypatch)
+  _espera(lambda: pantalla._pm.enviados)
+  assert pantalla._pm.enviados[-1][1] and pantalla._pm.enviados[-1][3] is True
+
+  monkeypatch.setattr(ui_state, "started", False)
+  pantalla.sup = "grande"
+  pantalla._toques(lote)
+  pantalla.sup = "espejo"
+  pantalla._toques(lote)
+  eventos = pantalla.superficie.eventos + list(raton._events)
+  raton._events.clear()
+  assert len(eventos) == 6 and all(type(e) is MouseEventRemoto for e in eventos)
+  _gancho_con(pantalla, monkeypatch, b"\x20" * 16)
+  _espera(lambda: len(pantalla._pm.enviados) >= 2)
+  assert pantalla._pm.enviados[-1][3] is False
+
+
+def test_fotograma_completo_cada_6_s_con_la_pantalla_quieta(monkeypatch):
+  import time
+  op, pantalla = _pantalla_sin_ventana(monkeypatch)
+  pantalla.sid, pantalla.sup = "0123abcd", "grande"
+  _gancho_con(pantalla, monkeypatch)
+  _espera(lambda: len(pantalla._pm.enviados) == 1)
+  # misma imagen: solo latido (jpeg vacio) aunque pase el latido
+  pantalla._ultimo_envio -= op.LATIDO_S
+  _gancho_con(pantalla, monkeypatch)
+  _espera(lambda: len(pantalla._pm.enviados) == 2)
+  assert pantalla._pm.enviados[-1][1] == b""
+  # misma imagen, pero COMPLETO_S sin fotograma completo: se manda entero, con seq nuevo
+  pantalla._ultimo_completo = time.monotonic() - op.COMPLETO_S
+  _gancho_con(pantalla, monkeypatch)
+  _espera(lambda: len(pantalla._pm.enviados) == 3)
+  seq, jpeg, _, _ = pantalla._pm.enviados[-1]
+  assert jpeg and seq == 2
+
+
+def test_jpeg_grande_se_recodifica_o_se_descarta(monkeypatch):
+  """msgq aborta (SIGABRT) con mensajes > 1/3 de la cola: ningun JPEG > MAX_JPEG sale."""
+  import io
+  import os
+  from PIL import Image
+  op, pantalla = _pantalla_sin_ventana(monkeypatch)
+  w, h = 2160, 1080
+  ruido = os.urandom(w * h * 4)
+
+  def tam(q):
+    buf = io.BytesIO()
+    Image.frombuffer("RGBX", (w, h), ruido, "raw", "RGBX", 0, -1).save(buf, "JPEG", quality=q)
+    return buf.tell()
+
+  for q in (95, 75):
+    assert tam(q) > op.MAX_JPEG   # el ruido a esta calidad no cabe
+    jpeg = pantalla._codificar(ruido, w, h, q)
+    if tam(q - op.BAJADA_CALIDAD) <= op.MAX_JPEG:
+      assert jpeg is not None and len(jpeg) <= op.MAX_JPEG and Image.open(io.BytesIO(jpeg)).size == (w, h)
+    else:
+      assert jpeg is None
+  assert pantalla._codificar(b"\x40" * (w * h * 4), w, h, 95) is not None   # lo normal pasa tal cual
+
+  # por el hilo codificador: un fotograma que no cabe ni recodificado no se publica
+  pantalla._cola.put(("0123abcd", 1, w, h, "grande", ruido, 100, 0, "", False))
+  pantalla._cola.put(("0123abcd", 2, 2, 2, "grande", b"\x10" * 16, 65, 0, "", False))
+  _espera(lambda: any(e[0] == 2 for e in pantalla._pm.enviados))
+  assert all(len(e[1]) <= op.MAX_JPEG for e in pantalla._pm.enviados)
+  if tam(100 - op.BAJADA_CALIDAD) > op.MAX_JPEG:
+    assert [e[0] for e in pantalla._pm.enviados] == [2]

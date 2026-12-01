@@ -23,6 +23,7 @@ uno en el docstring de on_message con lo que hace cada uno.
 import functools
 import json
 import time
+import re
 import threading
 import paho.mqtt.client as mqtt
 from openpilot.common.api import get_key_pair
@@ -134,6 +135,14 @@ def escribir_resultado_desvinculo(params, ok: bool, reason: str = "") -> None:
     params.put("OrbitUnlinkResult", json.dumps(resultado, separators=(",", ":")))
   except Exception:
     cloudlog.exception("[ORBIT ENROLL] no se pudo escribir OrbitUnlinkResult")
+
+
+_TOKEN_RE = re.compile(r'("token"\s*:\s*")[^"]*')
+
+
+def redactar_token(payload: str) -> str:
+  """El payload sin el valor de cualquier campo "token" (para el log de depuracion)."""
+  return _TOKEN_RE.sub(r"\1***", payload) if '"token"' in payload else payload
 
 
 class MQTTComandos:
@@ -812,7 +821,8 @@ class MQTTComandos:
         # Senal de prueba de rotonda: "0" retenido (llega al conectar) y "1" de ~500 ms.
         client.subscribe(cfg2.TOPIC_DEV_ROUNDABOUT.format(self.DongleID), qos=1)
       # Entradas de la pantalla remota: las valida el token de la sesion, no el router.
-      client.subscribe(TOPIC_SCRIN.format(self.DongleID), qos=0)
+      if not sin_ordenes:
+        client.subscribe(TOPIC_SCRIN.format(self.DongleID), qos=0)
       cloudlog.warning(f"[Bemposta] MQTTComandos CONECTADO (rc={rc}), suscrito a comandos v2+v1 y a cfg/desired para dongle={self.DongleID}")
 
       # Descriptor de capacidades: forzado en cada conexion porque el retenido vive en EL
@@ -981,13 +991,15 @@ class MQTTComandos:
       # Pantalla remota: lo primero y sin decodificar ni guardar nada (va a ~20 Hz y lleva
       # el token). entrada() valida y nunca lanza.
       if self.dongle_valido and topic == TOPIC_SCRIN.format(self.DongleID):
-        sesion_pantalla().entrada(msg.payload)
+        if not self._sin_ordenes():   # legacy tras Funnel: ni toques (defensa en profundidad)
+          sesion_pantalla().entrada(msg.payload)
         return
       payload = msg.payload.decode(errors="ignore").strip()
 
       # Guardar mensaje para modo debug (tambien los que se descartan abajo, para
-      # que el panel muestre que el mensaje llego y no parezca perdido)
-      self.save_debug_message(topic, payload)
+      # que el panel muestre que el mensaje llego y no parezca perdido). Sin el token
+      # de la pantalla remota (`screen start` lo lleva en args).
+      self.save_debug_message(topic, redactar_token(payload))
 
       # --- legacy tras Funnel: el filtro de suscripciones no basta (ver TOPICS_V1_SIN_ORDENES).
       if self._sin_ordenes():

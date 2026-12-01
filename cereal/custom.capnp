@@ -523,6 +523,7 @@ struct OrbitPantalla @0xc2243c65e0340384 {
   jpeg @5 :Data;
   tCapturaMs @6 :UInt64; # reloj monotonic de la captura, en ms
   estado @7 :Text;       # "" normalmente; si no, motivo de error de la ui (p. ej. "superficie_no_disponible")
+  soloVer @8 :Bool;      # en marcha: la ui no inyecta toques remotos (solo ver)
 }
 
 # ORBIT: pantalla remota. Control de sesion y toques ya validados, del hilo MQTT del manager

@@ -74,6 +74,9 @@ class AvisoPeticionModo(Widget):
     boton = _TAM[4]
     self._aceptar = self._child(Button("Aceptar", self._on_aceptar, font_size=boton, button_style=ButtonStyle.ACTION))
     self._aceptar.set_enabled(lambda: not ui_state.engaged)
+    # Aceptar concede autoridad (command_spec, steer_mode_request): solo un toque delante del
+    # coche. Rechazar sigue valiendo desde la pantalla remota: no sube nada.
+    self._aceptar._solo_toque_fisico = True
     self._rechazar = self._child(Button("Rechazar", self._on_rechazar, font_size=boton, button_style=ButtonStyle.NORMAL))
 
   def tick(self) -> None:
@@ -231,6 +234,7 @@ def _crear_pagina(aviso: AvisoPeticionModo, pet: dict, paso: int):
       for item in items:
         if isinstance(item, BigConfirmationCircleButton):
           item.set_enabled(lambda: not ui_state.engaged)
+          item._solo_toque_fisico = True   # aceptar: solo delante del coche; el gesto atras (rechazar) no
       self._caducidad = TarjetaTexto("", "desliza para aceptar")
       self._scroller.add_widget(self._caducidad)
 

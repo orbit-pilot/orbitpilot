@@ -463,7 +463,9 @@ class OrbitLayout(Widget):
         return
       self._apply_bench_arm()
 
-    gui_app.push_widget(ajustes.dialogo_orbit(msg, tr("Armar 5 minutos"), ButtonStyle.ACTION, tr("Cancelar"), callback=on_result))
+    dialogo = ajustes.dialogo_orbit(msg, tr("Armar 5 minutos"), ButtonStyle.ACTION, tr("Cancelar"), callback=on_result)
+    dialogo._solo_toque_fisico = True   # armar el banco: solo delante del coche (desarmar, tambien en remoto)
+    gui_app.push_widget(dialogo)
 
   @_a_salvo("armar el modo taller", avisar=True)
   def _apply_bench_arm(self):

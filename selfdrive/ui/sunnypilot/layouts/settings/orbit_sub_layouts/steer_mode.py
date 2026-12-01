@@ -128,6 +128,10 @@ class SteerModeRows:
     )
     # Mismo boton plano que "Abrir", pero con la accion en tinta PELIGRO (guia visual 5.4).
     self._test_max.action_item._button.__class__ = _BotonTintaPeligro
+    # Elegir el modo es una autorizacion presencial: ni el selector ni sus dialogos (que
+    # heredan la marca al empujarse) aceptan toques de la pantalla remota.
+    self._selector._solo_toque_fisico = True
+    self._test_max._solo_toque_fisico = True
 
   @property
   def items(self) -> list:

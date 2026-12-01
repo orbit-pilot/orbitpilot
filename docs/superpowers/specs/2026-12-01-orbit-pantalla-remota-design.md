@@ -70,7 +70,7 @@ virtual (la pila mici no cambia), JPEG q70 de 10-45 KB, codificación 1-10 ms en
 
 | Fichero | Papel |
 |---|---|
-| `cereal/custom.capnp`, `cereal/log.capnp`, `cereal/services.py` | `CustomReserved11/12` pasan a `OrbitPantalla` y `OrbitPantallaCtl` (mismos IDs de struct, mismos ordinales @137/@138). Servicios `orbitPantalla` (no se loguea, `QueueSize.MEDIUM`) y `orbitPantallaCtl` (no se loguea). |
+| `cereal/custom.capnp`, `cereal/log.capnp`, `cereal/services.py` | `CustomReserved11/12` pasan a `OrbitPantalla` y `OrbitPantallaCtl` (mismos IDs de struct, mismos ordinales @137/@138). Servicios `orbitPantalla` (no se loguea, `QueueSize.BIG`: msgq aborta con mensajes de más de 1/3 de la cola) y `orbitPantallaCtl` (no se loguea). |
 | `orbit/pantalla_remota.py` (nuevo) | Lado manager: formato del cable, validación de entradas, `SesionPantalla` (estado, token, caducidad, control de flujo) y `PantallaSender` (hilo: cereal ⇄ MQTT). Sin dependencias de raylib. |
 | `orbit/command_spec.py`, `orbit/mqtt_comandos.py` | Verbo `screen` + `handle_screen`; suscripción y despacho de `orbit/v2/scrin/<d>`. |
 | `orbit/mqtt_envio_general.py` | Arranca y para `PantallaSender` con el cliente MQTT compartido (como `CameraSender`). |
@@ -133,10 +133,11 @@ resto     : JPEG (vacío en mensajes de estado)
 ```
 
 Cabecera de fotograma: `{"k":"f","sid":"…","n":123,"w":1080,"h":540,"sup":"grande","ts":<ms epoch>}`.
+En marcha lleva además `"sv":1` (solo ver: el comma no atiende toques; la app no debe ofrecerlos).
 
 Cabecera de estado: `{"k":"e","sid":"…","e":"activa"|"fin"|"error","motivo":"…","sup":"…","w":…,"h":…,"ts":…}`.
 - `activa`: al arrancar y cada 3 s mientras no haya fotogramas nuevos (la pantalla no cambia):
-  la app sabe que la sesión sigue viva.
+  la app sabe que la sesión sigue viva. Lleva `"sv":1` si el último mensaje de la ui era en marcha.
 - `fin`, motivos: `parada`, `caducada`, `reemplazada`, `remoto_off`, `duracion_maxima`.
 - `error`, motivos: `superficie_no_disponible`, `ui_sin_respuesta`.
 
@@ -158,6 +159,10 @@ distinto por comparación de tiempo constante, sesión inactiva, tamaño, JSON r
 - El comma publica el fotograma `n` solo si `n - ultimo_ack <= 2`. Si no, guarda solo el más reciente
   (los intermedios se tiran). Así nunca se acumula retraso en redes lentas.
 - Fotogramas idénticos (CRC32 de los píxeles) no se envían; en su lugar, estado `activa` cada 3 s.
+  Aun así, cada 6 s sin cambios se manda un fotograma completo: con QoS 0 el último puede perderse
+  y la app se quedaría con una imagen desfasada.
+- Un JPEG de más de 1 000 000 bytes se recodifica una vez con calidad −25; si sigue sin caber, ese
+  fotograma se descarta (log con límite de ritmo). `orbitPantalla` va en `QueueSize.BIG`.
 
 | Calidad | Escala (sobre 2160x1080) | JPEG | fps máx. |
 |---|---|---|---|
@@ -173,7 +178,8 @@ distinto por comparación de tiempo constante, sesión inactiva, tamaño, JSON r
 ```capnp
 struct OrbitPantalla @0xc2243c65e0340384 {   # ui -> manager
   sid @0 :Text;  seq @1 :UInt32;  ancho @2 :UInt16;  alto @3 :UInt16;
-  superficie @4 :Text;  jpeg @5 :Data;  tCapturaMs @6 :UInt64;
+  superficie @4 :Text;  jpeg @5 :Data;  tCapturaMs @6 :UInt64;  estado @7 :Text;
+  soloVer @8 :Bool;       # en marcha: la ui no inyecta toques remotos
 }
 struct OrbitPantallaCtl @0x9ccdc8676701b412 { # manager -> ui
   json @0 :Text;
@@ -183,7 +189,11 @@ struct OrbitPantallaCtl @0x9ccdc8676701b412 { # manager -> ui
 JSON de `OrbitPantallaCtl`:
 - `{"k":"inicio","sid":…,"sup":"espejo"|"grande","q":…}`: activa o reconfigura.
 - `{"k":"vivo","sid":…}`: cada 2 s mientras haya sesión. Si la ui pasa 10 s sin recibirlo, deja de
-  capturar sola (el hilo del manager murió).
+  capturar sola (el hilo del manager murió). Si el manager lleva ≥ 4 s sin nada de la ui, en vez de
+  `vivo` manda `inicio` cada 2 s hasta que vuelva: una ui reiniciada no tiene sid e ignora `vivo`
+  (`inicio` con el mismo sid es idempotente en la ui).
+- Si el `sid` del PantallaSender ya no es el de la sesión (otro sender, tras reiniciarse el hilo del
+  manager, se llevó el aviso de fin), deja de publicar.
 - `{"k":"ev","sid":…,"ev":[[fase,x,y,t],…]}`: toques ya validados (coordenadas normalizadas).
 - `{"k":"fin","sid":…}`.
 
@@ -235,8 +245,19 @@ El token **nunca** llega al proceso ui: lo valida el manager.
   `PantallaSender` no publica nada en legacy. El rol anónimo del broker no tiene ningún permiso sobre
   `scr` ni `scrin`.
 - Una sesión cada vez por coche. Caduca a los 15 s sin entradas válidas. Duración máxima 2 h.
-- Lo que se puede tocar es exactamente lo que el comma deja tocar en su propia pantalla: la interfaz
-  aplica sus propios bloqueos (p. ej. ajustes bloqueados en marcha).
+- **En marcha (`started`) la pantalla remota es solo ver**: la ui no inyecta ningún toque remoto
+  (ni espejo ni grande) y marca los fotogramas con `soloVer` (`"sv":1` en el cable).
+- **Parado funciona todo salvo lo que concede autoridad sobre los actuadores, que exige un toque
+  físico.** Los toques remotos entran como `MouseEventRemoto` (subclase de `MouseEvent`). Un widget
+  con `_solo_toque_fisico = True` no los ve, ni él ni nada de lo que pinta dentro
+  (`gui_app.mouse_events` los oculta mientras se pinta), y lo que empuja a la pila al tocarlo (su
+  diálogo de confirmar) hereda la marca. Marcados: Aceptar del aviso de petición de modo (3X) y su
+  deslizador (mici); los selectores de modo de volante (3X entero, mici los modos distintos de Comma)
+  y sus diálogos; la confirmación de armar el banco (3X y mici); envío y red de la Jetson (3X y
+  mici) y sus teclados. Bajar autoridad (rechazar, volver a Comma en mici, desarmar, valores seguros,
+  desarmar todo) sigue valiendo en remoto.
+- `MQTTComandos` ignora `scrin` en legacy tras haber usado Funnel, y el log de depuración guarda los
+  `cmd` con `args.token` redactado.
 - Privacidad: los fotogramas no se guardan en ningún sitio (ni rlog, ni backend, ni disco).
 
 ## 7. Rendimiento y riesgos conocidos
@@ -271,7 +292,8 @@ El token **nunca** llega al proceso ui: lo valida el manager.
 1. Píxeles reales de la UI del comma en vez de rehacerla en Flutter (sección 2).
 2. Superficie por defecto: `espejo` en 3X, `grande` en comma 4; la app deja cambiarla.
 3. El interruptor local `OrbitRemoteOff` bloquea también ver la pantalla (no solo tocarla).
-4. Se permite tocar en marcha (como en la pantalla física); la interfaz aplica sus bloqueos.
+4. ~~Se permite tocar en marcha~~ Revisado tras la revisión de seguridad: en marcha solo ver, y lo
+   que concede autoridad exige un toque físico (sección 6).
 5. El comma mantiene la pantalla encendida y muestra un indicador mientras dura la sesión.
 6. Firmware en rama `orbit-pantalla` (no en `orbit-master`) hasta que el usuario lo pruebe: así no
    llega solo a los coches de Javier por el espejo de SICUEM.

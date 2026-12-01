@@ -179,8 +179,8 @@ def _sender(seguro=True):
   return ps, s, r, c, ctl, ui
 
 
-def _frame(sid=SID, jpeg=b"\xff\xd8x"):
-  return (sid, 1080, 540, "grande", jpeg, "")
+def _frame(sid=SID, jpeg=b"\xff\xd8x", sv=False):
+  return (sid, 1080, 540, "grande", jpeg, "", sv)
 
 
 def _cabs(c, k):
@@ -251,7 +251,7 @@ def test_sender_estados():
   errores = [e for e in _cabs(c, "e") if e["e"] == "error"]
   assert [e["motivo"] for e in errores] == ["ui_sin_respuesta"] and s.activa
   # error de la ui: estado error y fin de sesion
-  ui.append((SID, 0, 0, "grande", b"", "superficie_no_disponible"))
+  ui.append((SID, 0, 0, "grande", b"", "superficie_no_disponible", False))
   ps._paso()
   ultimo = _cabs(c, "e")[-1]
   assert (ultimo["e"], ultimo["motivo"], ultimo["sid"]) == ("error", "superficie_no_disponible", SID)
@@ -313,7 +313,7 @@ def test_cereal_real():
     leidos = leer()
     if leidos:
       break
-  assert leidos[0] == (SID, 10, 0, "", b"abc", "")
+  assert leidos[0] == (SID, 10, 0, "", b"abc", "", False)
   enviar('{"k":"vivo"}')
   assert json.loads(messaging.recv_one(sub).orbitPantallaCtl.json) == {"k": "vivo"}
 
@@ -403,3 +403,76 @@ def test_sender_no_se_bloquea_si_se_pierden_los_fotogramas_en_vuelo():
   ps._paso()
   f = c.pub[-1]
   assert f[0]["k"] == "f" and f[0]["n"] == 3 and f[1] == b"J2"
+
+
+def test_sender_marca_solo_ver_en_fotogramas_y_activa():
+  """En marcha la ui marca soloVer: la cabecera del fotograma y el estado activa llevan sv=1."""
+  ps, s, r, c, ctl, ui = _sender()
+  s.iniciar(SID, TK, "grande")
+  ps._paso()
+  ui.append(_frame(jpeg=b"J0"))
+  ps._paso()
+  assert "sv" not in _cabs(c, "f")[-1]
+  ui.append(_frame(jpeg=b"J1", sv=True))
+  ps._paso()
+  assert _cabs(c, "f")[-1]["sv"] == 1
+  r.t += pr.ACTIVA_CADA_S + 0.1
+  ui.append(_frame(jpeg=b"", sv=True))   # latido en marcha
+  s.entrada(_p())
+  ps._paso()
+  assert _cabs(c, "e")[-1]["e"] == "activa" and _cabs(c, "e")[-1]["sv"] == 1
+
+
+def test_sender_reenvia_inicio_si_la_ui_se_reinicia():
+  """Sin nada de la ui durante UI_REINICIADA_S, `inicio` (no `vivo`) cada 2 s hasta que vuelva."""
+  ps, s, r, c, ctl, ui = _sender()
+  s.iniciar(SID, TK, "espejo", "alta")
+  ps._paso()
+  ctl.clear()
+  inicio = {"k": "inicio", "sid": SID, "sup": "espejo", "q": "alta"}
+  for _ in range(2):          # la ui contesta: vivo normal
+    r.t += pr.VIVO_UI_CADA_S
+    ui.append(_frame(jpeg=b""))
+    s.entrada(_p())
+    ps._paso()
+  assert ctl == [{"k": "vivo", "sid": SID}] * 2
+  ctl.clear()
+  for _ in range(4):          # la ui calla (se reinicio)
+    r.t += pr.VIVO_UI_CADA_S
+    s.entrada(_p())
+    ps._paso()
+  assert ctl == [{"k": "vivo", "sid": SID}, inicio, inicio, inicio], ctl
+  ctl.clear()
+  ui.append(_frame(jpeg=b""))  # vuelve
+  r.t += pr.VIVO_UI_CADA_S
+  s.entrada(_p())
+  ps._paso()
+  assert ctl == [{"k": "vivo", "sid": SID}]
+
+
+def test_dos_senders_el_que_pierde_la_sesion_deja_de_publicar():
+  """Reinicio del hilo del manager: el otro sender se lleva el aviso de fin de la cola compartida."""
+  ps, s, r, c, ctl, ui = _sender()
+  s.iniciar(SID, TK, "grande")
+  ps._paso()
+  assert ps._sid == SID
+  s.detener()
+  s.salida.get_nowait()        # el aviso de fin se lo come el otro sender
+  ui.append(_frame(jpeg=b"J0"))
+  ps._paso()
+  assert ps._sid == "" and _cabs(c, "f") == []
+
+
+def test_debug_redacta_el_token():
+  sobre = json.dumps({"v": 2, "verb": "screen", "args": {"action": "start", "sid": SID, "token": TK}})
+  red = mqtt_comandos.redactar_token(sobre)
+  assert TK not in red and '"token": "***"' in red and SID in red
+  assert mqtt_comandos.redactar_token("hola") == "hola"
+
+
+def test_scrin_ignorado_en_legacy_tras_funnel(c, monkeypatch):
+  c._s.iniciar(SID, TK)
+  _avisos(c._s)
+  monkeypatch.setattr(c, "_sin_ordenes", lambda: True)
+  c.on_message(None, None, _Mensaje(TOPIC_SCRIN.format(DONGLE), _p(k="ack", n=0)))
+  assert _avisos(c._s) == []
