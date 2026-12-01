@@ -45,6 +45,7 @@ Live telemetry out, remote commands in, QR pairing to your account, and the ORBI
 | 📡 **Telemetry publisher**<br/>car state, GPS, radar, model, alerts, camera frames → MQTT, with a 3 s heartbeat | 🎮 **Remote commands**<br/>lane change, speed nudges, steering pulses, emergency brake — bridged via openpilot `Params` |
 | 🔔 **On-road command overlay**<br/>the driver *always* sees when the app sends a command; remote braking gets a full red banner | 🔗 **QR enrollment**<br/>scan from the app to claim the device; owner shown in-UI; unlink from app or device |
 | 🧠 **Jetson edge link**<br/>ZeroMQ frames + AI steer-torque, live status panel, selectable torque modes | 🚗 **Sim + mod menu**<br/>MetaDrive bridge with hotkey mod-menu: swap maps, spawn traffic/obstacles — test before the real car |
+| 📱 **Remote screen**<br/>the phone becomes the comma's screen: the full 3X UI on a comma 4, a live mirror on a 3X — and every button works | 🛡️ **Local kill switch**<br/>one tap on the comma blocks remote commands *and* remote screen sessions, instantly |
 
 ## The in-car UI
 
@@ -78,6 +79,15 @@ A full dark "ground-station" redesign of the driver UI — same sunnypilot funct
   <tr>
     <td align="center"><img src="docs/images/ui-comma4-panel.png" alt="ORBIT panel on the comma 4"/><br/><sub><b>ORBIT panel</b></sub></td>
     <td align="center"><img src="docs/images/ui-comma4-qr.png" alt="QR pairing on the comma 4"/><br/><sub><b>QR pairing</b></sub></td>
+  </tr>
+</table>
+
+**Remote screen** — the comma 4's screen is tiny, so the app can show the comma 3X interface instead. The device itself draws the 3X UI off-screen (real openpilot/ORBIT code, not a copy), streams it as JPEG over MQTT and injects the phone's touches back. On a 3X the same pipe mirrors the physical screen. Owner-only, Funnel-only, one session per car, a token per session, and a "Pantalla en el móvil" pill on the device while it is shared.
+
+<table align="center">
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/pantalla-remota-3x-en-marcha.png" alt="3X driving view streamed from a comma 4"/><br/><sub><b>comma 4 → 3X driving view</b> on the phone (bench run)</sub></td>
+    <td align="center" width="50%"><img src="docs/images/pantalla-remota-3x-ajustes.png" alt="3X settings changed from the phone"/><br/><sub><b>3X settings</b> — a tap on the phone flips the setting on the comma</sub></td>
   </tr>
 </table>
 
