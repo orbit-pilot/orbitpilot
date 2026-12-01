@@ -297,3 +297,8 @@ El token **nunca** llega al proceso ui: lo valida el manager.
 5. El comma mantiene la pantalla encendida y muestra un indicador mientras dura la sesión.
 6. Firmware en rama `orbit-pantalla` (no en `orbit-master`) hasta que el usuario lo pruebe: así no
    llega solo a los coches de Javier por el espejo de SICUEM.
+7. Backend y app en la rama `pantalla-remota` de ORBIT-IoV, sin fusionar ni desplegar: subir a
+   `orbit-master` y desplegar en producción necesita el visto bueno del usuario.
+8. Solo con enlace seguro (Funnel): en legacy no hay pantalla remota (`INSECURE_LINK`), y el
+   anónimo del 1883 deja de leer `orbit/v2/cmd/<d>` de los coches con credencial Funnel.
+9. El superadmin ve la pantalla solo de sus coches (no la de todos).
